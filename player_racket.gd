@@ -10,8 +10,9 @@ var base_scale := Vector3.ONE
 var current_pos := Vector3.ZERO
 var current_quat := Quaternion.IDENTITY
 
-# Tracked targets from Python MediaPipe tracker
-var target_pos_offset := Vector3.ZERO
+# Tracked targets from Python YOLO tracker
+var target_pos_xy := Vector2.ZERO
+var target_roll := 0.0
 var target_forehand := 0.5
 var latest_swing := 0.0
 var latest_vy := 0.0
@@ -24,15 +25,17 @@ var _prev_pos := Vector3.ZERO
 var max_table_x := 0.76
 var max_height_y := 0.45
 var min_height_y := -0.15
-var max_forward_z := 0.55
-var max_back_z := 0.25
+var max_lunge_z := 0.30
+var swing_lunge_z := 0.16
 
-var smooth_speed := 24.0
-var rot_smooth_speed := 24.0
+# High responsiveness so CV filter doesn't get double-lagged
+var smooth_speed := 40.0
+var rot_smooth_speed := 35.0
+var roll_influence := 0.85
 
 # Forehand / Backhand stance angles in degrees (pitch X, yaw Y, roll Z)
-var forehand_deg := Vector3(-12.0,  20.0,  45.0)
-var backhand_deg := Vector3(-12.0, -20.0, -45.0)
+var forehand_deg := Vector3(-12.0,  18.0,  25.0)
+var backhand_deg := Vector3(-12.0, -18.0, -25.0)
 var q_forehand := Quaternion.IDENTITY
 var q_backhand := Quaternion.IDENTITY
 
@@ -84,10 +87,8 @@ func _process(_delta: float) -> void:
 			var y_norm := clampf(float(data.get("y", 0.0)), -1.0, 1.0)
 			var y := clampf(y_norm * max_height_y, min_height_y, max_height_y)
 
-			var z_norm := clampf(float(data.get("z", 0.0)), -1.0, 1.0)
-			var z := z_norm * max_forward_z if z_norm < 0.0 else z_norm * max_back_z
-
-			target_pos_offset = Vector3(x, y, z)
+			target_pos_xy = Vector2(x, y)
+			target_roll = clampf(float(data.get("roll", 0.0)), -1.1, 1.1)
 			target_forehand = clampf(float(data.get("forehand", 0.5)), 0.0, 1.0)
 			latest_swing = maxf(latest_swing, float(data.get("swing", 0.0)))
 			latest_vy = float(data.get("vy", 0.0))
@@ -97,11 +98,15 @@ func _process(_delta: float) -> void:
 		print("Python CV tracker disconnected")
 
 func _physics_process(delta: float) -> void:
-	latest_swing = move_toward(latest_swing, 0.0, 4.0 * delta)
+	var lunge := -clampf(latest_swing * swing_lunge_z, 0.0, max_lunge_z)
+	latest_swing = move_toward(latest_swing, 0.0, 5.0 * delta)
 
-	var desired_pos := base_pos + target_pos_offset
+	var desired_pos := base_pos + Vector3(target_pos_xy.x, target_pos_xy.y, lunge)
+
+	# Combine smooth forehand/backhand stance + live 2D handle-axis roll
 	var stance_quat := q_backhand.slerp(q_forehand, target_forehand)
-	var desired_quat := (stance_quat * base_quat).normalized()
+	var roll_quat := Quaternion(Vector3.BACK, -target_roll * roll_influence)
+	var desired_quat := (roll_quat * stance_quat * base_quat).normalized()
 
 	if current_quat.dot(desired_quat) < 0.0:
 		desired_quat = -desired_quat

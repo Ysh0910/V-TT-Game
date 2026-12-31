@@ -1,0 +1,155 @@
+[gd_scene format=3 uid="uid://cqow47bch5ocs"]
+
+[ext_resource type="Script" uid="uid://cm7cefryhghkp" path="res://ball.gd" id="1_0xm2m"]
+[ext_resource type="Script" uid="uid://daige0ywhxk68" path="res://player_racket.gd" id="1_ig7tw"]
+[ext_resource type="Script" uid="uid://bmh3h4ylrygba" path="res://ai_racket.gd" id="3_h2yge"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_7dm0k"]
+sky_horizon_color = Color(0.66224277, 0.6717428, 0.6867428, 1)
+ground_horizon_color = Color(0.66224277, 0.6717428, 0.6867428, 1)
+
+[sub_resource type="Sky" id="Sky_ig7tw"]
+sky_material = SubResource("ProceduralSkyMaterial_7dm0k")
+
+[sub_resource type="Environment" id="Environment_0xm2m"]
+background_mode = 2
+sky = SubResource("Sky_ig7tw")
+glow_enabled = true
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lquwl"]
+albedo_color = Color(0.2259835, 0.38993818, 1, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_h2yge"]
+material = SubResource("StandardMaterial3D_lquwl")
+size = Vector3(1.525, 0.05, 2.74)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_7dm0k"]
+size = Vector3(1.525, 0.05, 2.74)
+
+[sub_resource type="BoxMesh" id="BoxMesh_7mycd"]
+size = Vector3(0.06, 0.76, 0.06)
+
+[sub_resource type="BoxMesh" id="BoxMesh_7dm0k"]
+size = Vector3(1.55, 0.153, 0.02)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_5vw27"]
+size = Vector3(1.55, 0.153, 0.02)
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_qq6x4"]
+friction = 0.1
+rough = true
+bounce = 0.75
+
+[sub_resource type="SphereMesh" id="SphereMesh_hcoru"]
+radius = 0.02
+height = 0.04
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_gcu5c"]
+radius = 0.02
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_1bvp3"]
+albedo_color = Color(1, 0.11247796, 0.11844641, 1)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_0xm2m"]
+material = SubResource("StandardMaterial3D_1bvp3")
+top_radius = 0.075
+bottom_radius = 0.075
+height = 0.01
+
+[sub_resource type="BoxMesh" id="BoxMesh_lquwl"]
+size = Vector3(0.025, 0.1, 0.02)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ig7tw"]
+size = Vector3(0.16, 0.16, 0.05)
+
+[node name="Main" type="Node3D" unique_id=1213621845]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1043423016]
+environment = SubResource("Environment_0xm2m")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=406529483]
+transform = Transform3D(-0.8660254, -0.43301278, 0.25, 0, 0.49999997, 0.86602545, -0.50000006, 0.75, -0.43301266, 0, 0, 0)
+shadow_enabled = true
+
+[node name="Table" type="StaticBody3D" parent="." unique_id=1694333966]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.76, 0)
+
+[node name="TableTop" type="MeshInstance3D" parent="Table" unique_id=450032641]
+mesh = SubResource("BoxMesh_h2yge")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Table" unique_id=1583007787]
+shape = SubResource("BoxShape3D_7dm0k")
+
+[node name="Leg1" type="MeshInstance3D" parent="Table" unique_id=994958061]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.65, -0.386, 1.2)
+mesh = SubResource("BoxMesh_7mycd")
+
+[node name="Leg2" type="MeshInstance3D" parent="Table" unique_id=146455434]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.65, -0.386, 1.2)
+mesh = SubResource("BoxMesh_7mycd")
+
+[node name="Leg3" type="MeshInstance3D" parent="Table" unique_id=272350261]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.65, -0.386, -1.2)
+mesh = SubResource("BoxMesh_7mycd")
+
+[node name="Leg4" type="MeshInstance3D" parent="Table" unique_id=1693012808]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.65, -0.386, -1.2)
+mesh = SubResource("BoxMesh_7mycd")
+
+[node name="Net" type="StaticBody3D" parent="Table" unique_id=1166097302]
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Table/Net" unique_id=1627188847]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0074658394, 0.06585103, 8.940697e-08)
+mesh = SubResource("BoxMesh_7dm0k")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Table/Net" unique_id=918828377]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
+shape = SubResource("BoxShape3D_5vw27")
+
+[node name="Camera3D" type="Camera3D" parent="." unique_id=1068706491]
+transform = Transform3D(1, 0, 0, 0, 0.9396926, 0.34202012, 0, -0.34202012, 0.9396926, 0, 1.4, 2)
+
+[node name="Ball" type="RigidBody3D" parent="." unique_id=1791712459]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, 0.5)
+mass = 0.05
+physics_material_override = SubResource("PhysicsMaterial_qq6x4")
+linear_damp_mode = 1
+script = ExtResource("1_0xm2m")
+serve_pos = Vector3(0, 1.05, 1.1)
+serve_velocity = Vector3(0, 1.05, 2.25)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Ball" unique_id=877393299]
+mesh = SubResource("SphereMesh_hcoru")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Ball" unique_id=2026293574]
+shape = SubResource("SphereShape3D_gcu5c")
+
+[node name="PlayerRacket" type="AnimatableBody3D" parent="." unique_id=854002099]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.05, 1.455)
+script = ExtResource("1_ig7tw")
+
+[node name="Blade" type="MeshInstance3D" parent="PlayerRacket" unique_id=1571626783]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0)
+mesh = SubResource("CylinderMesh_0xm2m")
+
+[node name="Handle" type="MeshInstance3D" parent="PlayerRacket" unique_id=842713338]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.11, 0)
+mesh = SubResource("BoxMesh_lquwl")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="PlayerRacket" unique_id=1859872997]
+shape = SubResource("BoxShape3D_ig7tw")
+
+[node name="AIRacket" type="AnimatableBody3D" parent="." unique_id=1257080396]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.05, -1.455)
+script = ExtResource("3_h2yge")
+
+[node name="Blade" type="MeshInstance3D" parent="AIRacket" unique_id=1468912630]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0)
+mesh = SubResource("CylinderMesh_0xm2m")
+
+[node name="Handle" type="MeshInstance3D" parent="AIRacket" unique_id=1294941175]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.11, 0)
+mesh = SubResource("BoxMesh_lquwl")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="AIRacket" unique_id=1242401767]
+shape = SubResource("BoxShape3D_ig7tw")

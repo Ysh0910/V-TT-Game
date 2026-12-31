@@ -28,7 +28,9 @@ class LowPassFilter:
 
 
 class OneEuroFilter:
-    def __init__(self, min_cutoff: float = 2.0, beta: float = 0.12, d_cutoff: float = 1.0):
+    """High-responsiveness filter: steady when still, near-zero lag during fast swings."""
+
+    def __init__(self, min_cutoff: float = 4.0, beta: float = 0.35, d_cutoff: float = 1.5):
         self.min_cutoff = min_cutoff
         self.beta = beta
         self.d_cutoff = d_cutoff
@@ -59,6 +61,47 @@ class OneEuroFilter:
         self.x_filter.reset()
         self.dx_filter.reset()
         self.last_time = None
+
+
+class CameraReader(threading.Thread):
+    """Continuously drains camera buffer so inference always runs on the freshest frame."""
+
+    def __init__(self, source, width: int, height: int, fps: int):
+        super().__init__(daemon=True)
+        self.cap = cv2.VideoCapture(source)
+        # Don't force MJPG/DSHOW on virtual webcams (e.g. Camo Studio) unless supported
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_FPS, fps)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"Could not open camera: {source}")
+
+        self.lock = threading.Lock()
+        self.latest_frame = None
+        self.frame_id = 0
+        self.running = True
+
+    def run(self):
+        while self.running:
+            ok, frame = self.cap.read()
+            if ok:
+                with self.lock:
+                    self.latest_frame = frame
+                    self.frame_id += 1
+            else:
+                time.sleep(0.002)
+
+    def get_latest(self, last_id: int):
+        with self.lock:
+            if self.latest_frame is None or self.frame_id == last_id:
+                return None, last_id
+            return self.latest_frame.copy(), self.frame_id
+
+    def stop(self):
+        self.running = False
+        self.join(timeout=0.5)
+        self.cap.release()
 
 
 class WebSocketSender(threading.Thread):
@@ -95,10 +138,10 @@ class WebSocketSender(threading.Thread):
                             msg = self.q.get(timeout=0.05)
                             await ws.send(msg)
                         except queue.Empty:
-                            await asyncio.sleep(0.002)
+                            await asyncio.sleep(0.001)
             except Exception:
                 self.connected = False
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.4)
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -109,7 +152,6 @@ def load_cal() -> dict:
     defaults = {
         "center_x": 0.50,
         "center_y": 0.55,
-        "neutral_size": 0.14,
         "left_edge_x": 0.22,
         "right_edge_x": 0.78,
     }
@@ -131,12 +173,26 @@ def main():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     default_weights = os.path.join(base_dir, "runs", "racket_pose", "weights", "best.pt")
 
-    parser = argparse.ArgumentParser(description="60+ FPS Custom YOLOv8-Pose Racket Tracker")
-    parser.add_argument("--weights", default=default_weights, help="Path to trained best.pt")
+    parser = argparse.ArgumentParser(description="Low-Latency 60 FPS YOLOv8-Pose Racket Tracker")
+    parser.add_argument("--weights", default=default_weights, help="Path to best.pt or best.onnx")
     parser.add_argument("--source", default="0", help="Camera index (0, 1...) or video URL")
     parser.add_argument("--url", default="ws://127.0.0.1:8765", help="Godot WebSocket URL")
     parser.add_argument("--fps", type=int, default=60)
+    parser.add_argument("--imgsz", type=int, default=416, help="Inference size (416=fast, 640=accurate)")
+    parser.add_argument("--no-preview", action="store_true", help="Disable OpenCV window for lowest latency")
+    parser.add_argument("--list-cams", action="store_true", help="Scan camera indices 0-4 and exit")
     args = parser.parse_args()
+
+    if args.list_cams:
+        for idx in range(5):
+            c = cv2.VideoCapture(idx)
+            ok, fr = (c.read() if c.isOpened() else (False, None))
+            if ok and fr is not None:
+                print(f"Camera {idx}: OK ({fr.shape[1]}x{fr.shape[0]})")
+            else:
+                print(f"Camera {idx}: unavailable")
+            c.release()
+        return
 
     if not os.path.exists(args.weights):
         raise RuntimeError(f"Trained weights not found at {args.weights}. Run train_racket.py first.")
@@ -145,135 +201,148 @@ def main():
     model = YOLO(args.weights)
 
     source = int(args.source) if args.source.isdigit() else args.source
-    cap = cv2.VideoCapture(source)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    cap.set(cv2.CAP_PROP_FPS, args.fps)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cam = CameraReader(source, 640, 480, args.fps)
+    cam.start()
 
     sender = WebSocketSender(args.url)
     sender.start()
 
-    fx, fy, fz = OneEuroFilter(), OneEuroFilter(), OneEuroFilter(min_cutoff=1.5, beta=0.08)
-    ffh = OneEuroFilter(min_cutoff=2.5, beta=0.05)
+    fx = OneEuroFilter(min_cutoff=4.0, beta=0.35)
+    fy = OneEuroFilter(min_cutoff=4.0, beta=0.35)
+    froll = OneEuroFilter(min_cutoff=3.5, beta=0.20)
+    ffh = OneEuroFilter(min_cutoff=3.0, beta=0.10)
 
     cal = load_cal()
-    cal_stage = 0  # 0=idle, 1=center, 2=left, 3=right
+    cal_stage = 0
     cal_timer = 0.0
 
-    prev_pos = None
+    last_frame_id = -1
+    prev_xy = None
     prev_t = time.perf_counter()
     fps_counter, fps_timer, display_fps = 0, prev_t, 0
 
-    print("YOLO Racket Tracker running! Press [K] to start Hands-Free 3-Step Calibration, [Q] to Quit.")
+    print("Low-Latency YOLO Tracker running! [K] 3-Step Calibrate | [Q] Quit")
 
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            continue
+    try:
+        while True:
+            frame, last_frame_id = cam.get_latest(last_frame_id)
+            if frame is None:
+                time.sleep(0.001)
+                continue
 
-        frame = cv2.flip(frame, 1)
-        h, w = frame.shape[:2]
-        now = time.perf_counter()
+            frame = cv2.flip(frame, 1)
+            h, w = frame.shape[:2]
+            now = time.perf_counter()
 
-        fps_counter += 1
-        if now - fps_timer >= 1.0:
-            display_fps = int(round(fps_counter / (now - fps_timer)))
-            fps_counter = 0
-            fps_timer = now
+            fps_counter += 1
+            if now - fps_timer >= 1.0:
+                display_fps = int(round(fps_counter / (now - fps_timer)))
+                fps_counter = 0
+                fps_timer = now
 
-        results = model.predict(frame, device=device, half=(device == 0), conf=0.45, verbose=False)
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord("k"):
-            cal_stage = 1
-            cal_timer = now + 3.0
-        elif key == ord("q"):
-            break
+            results = model.predict(
+                frame,
+                imgsz=args.imgsz,
+                device=device,
+                conf=0.40,
+                max_det=1,
+                verbose=False,
+            )
 
-        status = "No racket detected"
-        if results and results[0].keypoints is not None and len(results[0].keypoints.xy) > 0:
-            kpts = results[0].keypoints.xy[0].cpu().numpy()  # [4, 2] -> handle, top, left, right
-            if len(kpts) == 4:
-                handle, top, left, right = kpts[0], kpts[1], kpts[2], kpts[3]
-                for pt in (handle, top, left, right):
-                    cv2.circle(frame, (int(pt[0]), int(pt[1])), 5, (0, 255, 255), -1)
+            status = "No racket detected"
+            if results and results[0].keypoints is not None and len(results[0].keypoints.xy) > 0:
+                kpts = results[0].keypoints.xy[0].cpu().numpy()
+                if len(kpts) == 4:
+                    handle, top, left, right = kpts[0], kpts[1], kpts[2], kpts[3]
+                    blade_cx = float((top[0] + left[0] + right[0]) / 3.0) / w
+                    blade_cy = float((top[1] + left[1] + right[1]) / 3.0) / h
+                    blade_size = max(math.hypot(float(top[0] - handle[0]) / w, float(top[1] - handle[1]) / h), 0.03)
 
-                blade_cx = float((top[0] + left[0] + right[0]) / 3.0) / w
-                blade_cy = float((top[1] + left[1] + right[1]) / 3.0) / h
-                blade_size = max(math.hypot(float(top[0] - handle[0]) / w, float(top[1] - handle[1]) / h), 0.03)
+                    if cal_stage == 1 and now >= cal_timer:
+                        cal["center_x"] = blade_cx
+                        cal["center_y"] = blade_cy
+                        cal_stage = 2
+                        cal_timer = now + 3.0
+                    elif cal_stage == 2 and now >= cal_timer:
+                        cal["left_edge_x"] = blade_cx
+                        cal_stage = 3
+                        cal_timer = now + 3.0
+                    elif cal_stage == 3 and now >= cal_timer:
+                        cal["right_edge_x"] = blade_cx
+                        save_cal(cal)
+                        fx.reset(); fy.reset(); froll.reset()
+                        cal_stage = 0
+                        print("Saved 3-point calibration!")
 
-                # Hands-free 3-step countdown calibration
-                if cal_stage == 1 and now >= cal_timer:
-                    cal["center_x"] = blade_cx
-                    cal["center_y"] = blade_cy
-                    cal["neutral_size"] = blade_size
-                    cal_stage = 2
-                    cal_timer = now + 3.0
-                elif cal_stage == 2 and now >= cal_timer:
-                    cal["left_edge_x"] = blade_cx
-                    cal_stage = 3
-                    cal_timer = now + 3.0
-                elif cal_stage == 3 and now >= cal_timer:
-                    cal["right_edge_x"] = blade_cx
-                    save_cal(cal)
-                    fx.reset(); fy.reset(); fz.reset()
-                    cal_stage = 0
-                    print("Saved 3-point calibration!")
+                    span = cal["right_edge_x"] - cal["left_edge_x"]
+                    if abs(span) > 0.05:
+                        t_x = clamp((blade_cx - cal["left_edge_x"]) / span, 0.0, 1.0)
+                        raw_x = t_x * 2.0 - 1.0
+                    else:
+                        raw_x = clamp((blade_cx - cal["center_x"]) / 0.30, -1.0, 1.0)
 
-                span = cal["right_edge_x"] - cal["left_edge_x"]
-                if abs(span) > 0.05:
-                    t_x = clamp((blade_cx - cal["left_edge_x"]) / span, 0.0, 1.0)
-                    raw_x = t_x * 2.0 - 1.0
-                else:
-                    raw_x = clamp((blade_cx - cal["center_x"]) / 0.30, -1.0, 1.0)
+                    raw_y = clamp((cal["center_y"] - blade_cy) / 0.25, -1.0, 1.0)
 
-                raw_y = clamp((cal["center_y"] - blade_cy) / 0.25, -1.0, 1.0)
-                depth_ratio = (blade_size - cal["neutral_size"]) / max(cal["neutral_size"], 0.04)
-                raw_z = clamp(-depth_ratio * 1.4, -1.0, 0.3)
+                    # 2D handle-axis roll (radians): leaning paddle handle left/right
+                    dx_ht = float(top[0] - handle[0])
+                    dy_ht = float(-(top[1] - handle[1]))  # +Y is up
+                    raw_roll = clamp(math.atan2(dx_ht, max(abs(dy_ht), 1e-3) if dy_ht < 0 else dy_ht), -1.1, 1.1)
 
-                x, y, z = fx.filter(raw_x, now), fy.filter(raw_y, now), fz.filter(raw_z, now)
+                    x = fx.filter(raw_x, now)
+                    y = fy.filter(raw_y, now)
+                    roll = froll.filter(raw_roll, now)
 
-                # Forehand/backhand from left-to-right cross orientation + X side
-                lr_dx = float(right[0] - left[0])
-                forehand_raw = clamp((lr_dx / max(blade_size * w, 10.0) + 0.5), 0.0, 1.0)
-                forehand = ffh.filter(forehand_raw, now)
+                    lr_dx = float(right[0] - left[0])
+                    forehand_raw = clamp((lr_dx / max(blade_size * w, 10.0) + 0.5), 0.0, 1.0)
+                    forehand = ffh.filter(forehand_raw, now)
 
-                dt = max(now - prev_t, 1e-3)
-                vx = (x - prev_pos[0]) / dt if prev_pos else 0.0
-                vy = (y - prev_pos[1]) / dt if prev_pos else 0.0
-                vz = (z - prev_pos[2]) / dt if prev_pos else 0.0
-                prev_pos = (x, y, z)
+                    dt = max(now - prev_t, 1e-3)
+                    vx = (x - prev_xy[0]) / dt if prev_xy else 0.0
+                    vy = (y - prev_xy[1]) / dt if prev_xy else 0.0
+                    prev_xy = (x, y)
+                    prev_t = now
+
+                    swing = clamp(math.hypot(vx, vy) / 3.5, 0.0, 2.5)
+                    sender.send_latest({
+                        "x": round(x, 4),
+                        "y": round(y, 4),
+                        "roll": round(roll, 4),
+                        "forehand": round(forehand, 3),
+                        "vy": round(vy, 3),
+                        "swing": round(swing, 3),
+                    })
+
+                    if not args.no_preview:
+                        for pt in (handle, top, left, right):
+                            cv2.circle(frame, (int(pt[0]), int(pt[1])), 5, (0, 255, 255), -1)
+                        cv2.line(frame, (int(handle[0]), int(handle[1])), (int(top[0]), int(top[1])), (0, 255, 0), 2)
+                        status = f"X:{x:+.2f} Y:{y:+.2f} Roll:{math.degrees(roll):+.0f}deg | Swing:{swing:.2f}"
+            else:
+                prev_xy = None
                 prev_t = now
 
-                swing = clamp(math.sqrt(vx * vx + vy * vy + vz * vz) / 4.0, 0.0, 2.5)
-                sender.send_latest({
-                    "x": round(x, 4),
-                    "y": round(y, 4),
-                    "z": round(z, 4),
-                    "forehand": round(forehand, 3),
-                    "vy": round(vy, 3),
-                    "swing": round(swing, 3),
-                })
-                status = f"X:{x:+.2f} Y:{y:+.2f} Z:{z:+.2f} | Swing:{swing:.2f}"
-        else:
-            prev_pos = None
-            prev_t = now
+            if not args.no_preview:
+                if cal_stage > 0:
+                    rem = max(0, int(math.ceil(cal_timer - now)))
+                    names = {1: "HOLD CENTER", 2: "HOLD LEFT EDGE", 3: "HOLD RIGHT EDGE"}
+                    cv2.putText(frame, f"{names[cal_stage]}: {rem}", (120, 240), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 220, 255), 3)
 
-        if cal_stage > 0:
-            rem = max(0, int(math.ceil(cal_timer - now)))
-            names = {1: "HOLD CENTER", 2: "HOLD LEFT EDGE", 3: "HOLD RIGHT EDGE"}
-            cv2.putText(frame, f"{names[cal_stage]}: {rem}", (120, 240), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 220, 255), 3)
+                ws_lbl = "WS: Connected" if sender.connected else "WS: Waiting..."
+                cv2.putText(frame, f"FPS: {display_fps} | {ws_lbl}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (80, 230, 120), 2)
+                cv2.putText(frame, status, (10, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 220, 100), 2)
+                cv2.putText(frame, "[K] 3-Step Calibrate  [Q] Quit", (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (200, 200, 200), 1)
+                cv2.imshow("YOLO Racket Tracker", frame)
 
-        ws_lbl = "WS: Connected" if sender.connected else "WS: Waiting..."
-        cv2.putText(frame, f"FPS: {display_fps} | {ws_lbl}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (80, 230, 120), 2)
-        cv2.putText(frame, status, (10, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 220, 100), 2)
-        cv2.putText(frame, "[K] Hands-Free 3-Step Calibrate  [Q] Quit", (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (200, 200, 200), 1)
-        cv2.imshow("YOLO Racket Tracker", frame)
-
-    sender.running = False
-    cap.release()
-    cv2.destroyAllWindows()
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("k"):
+                    cal_stage = 1
+                    cal_timer = now + 3.0
+                elif key == ord("q"):
+                    break
+    finally:
+        sender.running = False
+        cam.stop()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

@@ -21,3 +21,8 @@ runs/racket_pose/*
 !runs/racket_pose/weights/
 runs/racket_pose/weights/*
 !runs/racket_pose/weights/best.pt
+
+# Godot 4 generated cache (auto-rebuilt when opening project.godot)
+.godot/
+*.translation
+
