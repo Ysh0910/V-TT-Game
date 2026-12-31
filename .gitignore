@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local webcam calibration (machine/room specific)
+calibration.json
+calibration_yolo.json
+
+# Raw & labeled webcam dataset (large personal images)
+dataset/
+
+# Base pretrained weights (Ultralytics auto-downloads this)
+yolov8n-pose.pt
+
+# Ignore YOLO training logs/plots/last.pt, but keep the final trained model (best.pt)
+runs/*
+!runs/racket_pose/
+runs/racket_pose/*
+!runs/racket_pose/weights/
+runs/racket_pose/weights/*
+!runs/racket_pose/weights/best.pt
